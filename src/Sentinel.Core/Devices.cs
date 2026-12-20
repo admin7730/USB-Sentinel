@@ -37,7 +37,7 @@ public record Device(Node Root, Node[] Children, Descriptor Usb, Origin Origin, 
         return new(n, children, usb, kind, port, Regex.Match(n.Id, @"VID_[0-9A-F]{4}&PID_[0-9A-F]{4}", RegexOptions.IgnoreCase).Value, hash);
     }
 }
-public static class Inventory
+public static partial class Inventory
 {
     const string CM = "cfgmgr32.dll";
     [DllImport(CM, CharSet = CharSet.Unicode)] static extern int CM_Get_Device_ID_List_SizeW(out int count, string? filter, int flags);
@@ -66,15 +66,19 @@ public static class Inventory
         CM_Get_DevNode_Status(out var status, out var problem, dev, 0);
         return new(id, parent, List(13).FirstOrDefault() ?? Str(1), Str(12), Str(8), Str(5), List(2), List(3), List(36), Str(37), Num(16), Num(29), status, problem);
     }
+    static SafeFileHandle? OpenHub(Node n)
+    {
+        if (n.Address is < 1 or > 255 || !n.Parent.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase)) return null;
+        Guid hub = new("f18a0e88-c30c-11d0-8815-00a0c906bed8");
+        char[] path = new char[4096];
+        if (CM_Get_Device_Interface_ListW(ref hub, n.Parent, path, path.Length, 0) != 0 || path[0] == 0) return null;
+        return CreateFileW(new string(path).Split('\0')[0], 0, 3, 0, 3, 0, 0);
+    }
     static Descriptor Inspect(Node n)
     {
         Descriptor empty = new(null, "", "", "", "", []);
-        if (n.Address is < 1 or > 255 || !n.Parent.StartsWith(@"USB\")) return empty;
-        Guid hub = new("f18a0e88-c30c-11d0-8815-00a0c906bed8");
-        char[] path = new char[4096];
-        if (CM_Get_Device_Interface_ListW(ref hub, n.Parent, path, path.Length, 0) != 0 || path[0] == 0) return empty;
-        using var h = CreateFileW(new string(path).Split('\0')[0], 0, 3, 0, 3, 0, 0);
-        if (h.IsInvalid) return empty;
+        using var h = OpenHub(n);
+        if (h == null || h.IsInvalid) return empty;
         byte[] Query(int function, int type = 0, int index = 0, int language = 0, int length = 4096)
         {
             byte[] input = new byte[length], output = new byte[length];

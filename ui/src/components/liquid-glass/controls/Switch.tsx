@@ -13,6 +13,7 @@ import { focusRing, useSyncedState, type Theme } from './shared'
 
 export type SwitchProps = {
   checked?: boolean
+  controlled?: boolean
   onChange?: (checked: boolean) => void
   label?: string
   description?: string
@@ -41,6 +42,7 @@ const FLICK = { speed: 0.11, window: 80 }
 
 export function Switch({
   checked = false,
+  controlled = false,
   onChange,
   label = 'Notifications',
   description,
@@ -55,7 +57,13 @@ export function Switch({
   knobBounce = 0.3,
 }: SwitchProps) {
   const id = useId()
-  const [on, setOn] = useSyncedState(checked, onChange)
+  const [local, update] = useSyncedState(checked, onChange)
+  const on = controlled ? checked : local
+  const setOn = (value: boolean) => {
+    if (value === on || disabled) return
+    if (controlled) onChange?.(value)
+    else update(value)
+  }
   const unit = heights[size] / TRACK.h
   const w = TRACK.w * unit
   const h = TRACK.h * unit

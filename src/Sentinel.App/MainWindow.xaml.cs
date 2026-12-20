@@ -15,6 +15,7 @@ public partial class MainWindow : Window
 {
     const string Page = "https://sentinel.invalid/index.html";
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    readonly DispatcherTimer changes = new() { Interval = TimeSpan.FromMilliseconds(140) };
     readonly SemaphoreSlim scanLock = new(1);
     readonly string folder;
     readonly bool capture, admin;
@@ -23,9 +24,16 @@ public partial class MainWindow : Window
     Forms.NotifyIcon? tray;
     Vault? vault;
     Manager? manager;
-    CancellationTokenSource? session;
+    string? continuation;
+    internal void BringForward()
+    {
+        response.ShowSettings();
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+    }
     readonly SessionResponse response = new();
-    bool closeAfterRestore;
+    bool sessionEnding;
     View? view;
     string defender = "…";
     CoreWebView2 Web => Browser.CoreWebView2;
@@ -33,26 +41,60 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(nint hwnd, int key, ref int value, int size);
     public MainWindow(string[] args)
     {
+#if UI_CAPTURE
         capture = args is ["--render", _];
+#else
+        capture = false;
+#endif
         openKeys = args is ["--keys"]; openRecovery = args is ["--recovery"];
         folder = capture ? Path.GetFullPath(args[1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "USBSentinelAudit");
         admin = !capture && new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+        continuation = admin ? AcceptHandoff(args) : null;
         InitializeComponent();
+        response.Manage += () => { BringForward(); Post(new { type = "home" }); };
         Browser.DefaultBackgroundColor = System.Drawing.Color.FromArgb(16, 27, 43);
         if (capture) { ShowInTaskbar = false; ShowActivated = false; Left = -10000; Top = -10000; WindowStartupLocation = WindowStartupLocation.Manual; }
         Loaded += Start;
+        if (!capture)
+        {
+            SourceInitialized += (_,_) => HwndSource.FromHwnd(Handle)?.AddHook(DeviceEvent);
+            System.Windows.Application.Current.SessionEnding += (_,_) => { sessionEnding = true; ClearGuard(); };
+        }
         Closing += (_, e) =>
         {
-            if (session != null) { e.Cancel = true; closeAfterRestore = true; session.Cancel(); }
-            else if (busy && !relaunching) e.Cancel = true;
+            if (sessionEnding || relaunching) return;
+            if (Active) { e.Cancel = true; Hide(); response.ReturnToWarning(); }
+            else if (busy && !relaunching) { e.Cancel = true; CancelVerification(); }
         };
         Closed += async (_, _) =>
         {
-            closing = true; timer.Stop(); tray?.Dispose(); Browser.Dispose();
+            closing = true; timer.Stop(); changes.Stop(); ClearGuard(); tray?.Dispose(); Browser.Dispose();
             await scanLock.WaitAsync(); vault?.Dispose(); scanLock.Release();
         };
-        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized && tray != null) Hide(); };
-        timer.Tick += async (_, _) => { if (!busy && ready) await Scan(); };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized && tray != null) { Hide(); response.ReturnToWarning(); } };
+        timer.Tick += async (_, _) => await Poll();
+        changes.Tick += async (_, _) => { changes.Stop(); await Poll(); };
+    }
+    void QueueScan()
+    {
+        if (ready && !closing && !capture && !changes.IsEnabled) changes.Start();
+    }
+    nint DeviceEvent(nint hwnd, int message, nint w, nint l, ref bool handled)
+    {
+        if (message == 0x0219) QueueScan(); // WM_DEVICECHANGE
+        return 0;
+    }
+    async Task Poll()
+    {
+        if (!ready || closing || sessionEnding || relaunching) return;
+        if (!capture && App.ShowRequested()) BringForward();
+        if (!busy) { await Scan(); return; }
+        // A long Windows verification must not suspend port monitoring. Do not
+        // touch the profile or its journal until the main operation completes.
+        if (guard == null || signing == null || !await scanLock.WaitAsync(0)) return;
+        try { await MonitorDevices(await Task.Run(Inventory.Scan),false); }
+        catch { /* Keep the previous warning until another complete scan. */ }
+        finally { scanLock.Release(); }
     }
     void CloseWindow(object sender, RoutedEventArgs e) => Close();
     void HideWindow(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -79,7 +121,7 @@ public partial class MainWindow : Window
                 tray = new() { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Shield, Text = "USB Sentinel", Visible = true };
                 tray.MouseClick += (_, a) => Dispatcher.Invoke(() =>
                 {
-                    Show(); WindowState = WindowState.Normal; Activate();
+                    BringForward();
                     if (a.Button == Forms.MouseButtons.Right) Post(new { type = "menu" });
                 });
             }
@@ -111,7 +153,9 @@ public partial class MainWindow : Window
             };
             Web.WebMessageReceived += Receive;
             Web.Navigate(Page);
+#if UI_CAPTURE
             if (capture) await CapturePages();
+#endif
         }
         catch (Exception ex)
         {
@@ -131,6 +175,7 @@ public partial class MainWindow : Window
         }
         catch { defender = "?"; }
     }
+#if UI_CAPTURE
     async Task CapturePages()
     {
         for (int i = 0; i < 180 && await Web.ExecuteScriptAsync("!!document.querySelector('[data-loaded]')") != "true"; i++) await Task.Delay(100);
@@ -158,6 +203,69 @@ public partial class MainWindow : Window
             var state = await Web.ExecuteScriptAsync("JSON.stringify({menus:document.querySelectorAll('[role=menuitem]').length,options:document.querySelectorAll('[role=option]').length,dialogs:document.querySelectorAll('[role=dialog]').length,light:!document.documentElement.classList.contains('dark'),webgl:!!document.createElement('canvas').getContext('webgl2')})");
             File.AppendAllText(Path.Combine(checks, "checks.txt"), name + " " + action + " " + state + Environment.NewLine);
         }
+        SessionResponse.CheckCloseLifecycle();
+        SessionResponse.Preview(Path.Combine(checks,"warning-4k.png"),new Notice(1,true,false,false,false),3840,2160);
+        SessionResponse.Preview(Path.Combine(checks,"warning.png"),new Notice(1,true,false,true,false),1600,900);
+        SessionResponse.Preview(Path.Combine(checks,"ejected.png"),new Notice(1,false,false,false,true),1280,1024);
+        // The WebView uses simulated replies only. Capture mode cannot write policy.
+        await Preview(0);
+        void Profile(bool elevated) => Post(new { type = "view", view = view with { Enrolled = true },
+            eligible = Array.Empty<string>(), active = false, verifiedPolicy = true, admin = elevated });
+        async Task AssertAction(bool on, string state, string label, string? shot = null)
+        {
+            await Task.Delay(350);
+            var ok = await Web.ExecuteScriptAsync("(()=>{const b=document.querySelector('.power button');return b?.dataset.state==='" +
+                state + "' && b.querySelector('[data-glass-drop]')!=null && b.querySelector('.invisible')?.textContent==='" +
+                label + "' && document.querySelector('.banner h2')?.textContent==='" + (on ? "防护开" : "防护关") + "'})()");
+            if (ok != "true") throw new InvalidDataException("Incorrect action button: " + state + " " + label);
+            if (shot == null) return;
+            using var file = File.Create(Path.Combine(checks, shot + ".png"));
+            await Web.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+        }
+        Profile(false);
+        await AssertAction(false,"idle","开启防护","ready");
+        await Click(".power button", "pending-on");
+        if (lastPreviewAction != "Protect") throw new InvalidDataException("Enable action missing");
+        await AssertAction(false,"pending","正在开启");
+        Post(new { type = "result", status = "Cancelled" });
+        await AssertAction(false,"idle","开启防护");
+        // A new administrator window attaches to the in-flight command without replaying it.
+        Profile(true);
+        lastPreviewAction = "";
+        Post(new { type = "enabling" });
+        await AssertAction(false,"pending","正在开启");
+        if (lastPreviewAction == "Protect") throw new InvalidDataException("Duplicate enable during elevation");
+        Post(new { type = "active", active = true });
+        Post(new { type = "result", status = "OK", op = "Protect" });
+        Post(new { type = "done" });
+        await AssertAction(true,"success","已开启","enabled");
+        await Task.Delay(1100);
+        await AssertAction(true,"idle","关闭防护","ready-off");
+        // A restarted non-admin client can request verified shutdown via UAC.
+        Post(new { type = "view", view = view with { Enrolled = true }, eligible = Array.Empty<string>(),
+            active = true, verifiedPolicy = true, admin = false });
+        await AssertAction(true,"idle","关闭防护");
+        lastPreviewAction = "";
+        await Click(".power button", "pending-off");
+        if (lastPreviewAction != "Unprotect") throw new InvalidDataException("Disable action missing");
+        await AssertAction(true,"pending","正在验证");
+        Post(new { type = "result", status = "Cancelled" });
+        await AssertAction(true,"idle","关闭防护");
+        Post(new { type = "view", view = view with { Enrolled = true }, eligible = Array.Empty<string>(),
+            active = true, verifiedPolicy = true, admin = true });
+        Post(new { type = "disabling" });
+        await AssertAction(true,"pending","正在验证");
+        Post(new { type = "result", status = "Cancelled" });
+        await AssertAction(true,"idle","关闭防护");
+        await Preview(4);
+        await Click(".power button","policy-off");
+        await AssertAction(true,"pending","正在验证");
+        Post(new { type = "active", active = false });
+        Post(new { type = "result", status = "OK", op = "Unprotect" });
+        await AssertAction(false,"success","已关闭","disabled");
+        await Task.Delay(1000);
+        await AssertAction(false,"idle","开启防护");
+        await Scan();
         await Preview(8);
         await Click(".preferences .setting:nth-child(2) [role=switch]", "roots");
         await Click("[role=switch]", "theme");
@@ -171,5 +279,6 @@ public partial class MainWindow : Window
         await Click("button.more", "menu");
         Close();
     }
+#endif
 }
 

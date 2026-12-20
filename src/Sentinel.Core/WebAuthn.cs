@@ -64,17 +64,30 @@ public static class WebAuthn
         return key with { Counter = next };
     }
 
-    // Windows SDK webauthn.h. Version 1 input structures, USB or platform, user verification required.
+    // Windows SDK webauthn.h. Cancellation is supported by MakeCredential v2 and GetAssertion v3.
     [StructLayout(LayoutKind.Sequential)] struct Entity { public int Version; public nint Id, Name, Icon; }
     [StructLayout(LayoutKind.Sequential)] struct Blob { public int Size; public nint Data; }
     [StructLayout(LayoutKind.Sequential)] struct User { public int Version, Size; public nint Data, Name, Icon, Display; }
     [StructLayout(LayoutKind.Sequential)] struct Credential { public int Version, Size; public nint Data, Type; }
     [StructLayout(LayoutKind.Sequential)] struct Algorithm { public int Version; public nint Type; public int Alg; }
-    [StructLayout(LayoutKind.Sequential)] struct Options { public int Version, Timeout; public Blob List, Extensions; public int Attachment, A, B, C, D; }
+    [StructLayout(LayoutKind.Sequential)] struct MakeOptions
+    {
+        public int Version, Timeout; public Blob List, Extensions;
+        public int Attachment, RequireResidentKey, UserVerification, Conveyance, Flags;
+        public nint CancellationId;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct GetOptions
+    {
+        public int Version, Timeout; public Blob List, Extensions;
+        public int Attachment, UserVerification, Flags;
+        public nint U2fAppId, UsedU2fAppId, CancellationId;
+    }
+    [DllImport(Dll, ExactSpelling = true)] static extern int WebAuthNGetCancellationId(out Guid cancellationId);
+    [DllImport(Dll, ExactSpelling = true)] static extern int WebAuthNCancelCurrentOperation(in Guid cancellationId);
     [StructLayout(LayoutKind.Sequential)] struct Attestation { public int Version; public nint Format; public Blob Auth, Statement; public int DecodeType; public nint Decoded; public Blob Object, Id, Ext; public int Transport; }
     [StructLayout(LayoutKind.Sequential)] struct Assertion { public int Version, Size; public nint Auth; public Blob Sig; public Credential Id; }
-    [DllImport(Dll)] static extern int WebAuthNAuthenticatorMakeCredential(nint window, in Entity rp, in User user, in Blob alg, in Credential client, in Options options, out nint result);
-    [DllImport(Dll, CharSet = CharSet.Unicode, ExactSpelling = true)] static extern int WebAuthNAuthenticatorGetAssertion(nint window, string rp, in Credential client, in Options options, out nint result);
+    [DllImport(Dll)] static extern int WebAuthNAuthenticatorMakeCredential(nint window, in Entity rp, in User user, in Blob alg, in Credential client, in MakeOptions options, out nint result);
+    [DllImport(Dll, CharSet = CharSet.Unicode, ExactSpelling = true)] static extern int WebAuthNAuthenticatorGetAssertion(nint window, string rp, in Credential client, in GetOptions options, out nint result);
     [DllImport(Dll)] static extern void WebAuthNFreeCredentialAttestation(nint att);
     [DllImport(Dll)] static extern void WebAuthNFreeAssertion(nint assertion);
     class Memory : IDisposable
@@ -96,36 +109,53 @@ public static class WebAuthn
         Require(p != 0 && length is > 0 and <= 16384);
         byte[] b = new byte[length]; Marshal.Copy(p, b, 0, length); return b;
     }
-    public static Proof Prompt(nint hwnd, string challenge, byte[][] ids, bool create, bool platform = false)
+    public static Proof Prompt(nint hwnd, string challenge, byte[][] ids, bool create, bool platform = false, CancellationToken token = default)
     {
         using Memory mem = new();
         var json = Client(challenge, create);
         var client = new Credential { Version = 1, Size = json.Length, Data = mem.Bytes(json), Type = mem.String("SHA-256") };
         var type = mem.String("public-key");
-        Options options = new() { Version = 1, Timeout = 90000, Attachment = platform ? 1 : 2 };
-        if (ids.Length > 0) options.List = new() { Size = ids.Length, Data = mem.ArrayOf(ids.Select(id => new Credential { Version = 1, Size = id.Length, Data = mem.Bytes(id), Type = type }).ToArray()) };
+        token.ThrowIfCancellationRequested();
+        Marshal.ThrowExceptionForHR(WebAuthNGetCancellationId(out var requestId));
+        var pointer = mem.Bytes(requestId.ToByteArray());
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(90));
+        using var registration = timeout.Token.Register(() => WebAuthNCancelCurrentOperation(in requestId));
+        void Check(int status)
+        {
+            token.ThrowIfCancellationRequested();
+            if (timeout.IsCancellationRequested) throw new TimeoutException();
+            Marshal.ThrowExceptionForHR(status);
+        }
+        Blob list = default;
+        if (ids.Length > 0) list = new() { Size = ids.Length, Data = mem.ArrayOf(ids.Select(id => new Credential { Version = 1, Size = id.Length, Data = mem.Bytes(id), Type = type }).ToArray()) };
+        timeout.Token.ThrowIfCancellationRequested();
         if (create)
         {
-            options.B = 1; options.C = 1;
+            MakeOptions options = new() { Version = 2, Timeout = 90000, Attachment = platform ? 1 : 2,
+                UserVerification = 1, Conveyance = 1, List = list, CancellationId = pointer };
             Entity rp = new() { Version = 1, Id = mem.String(Rp), Name = mem.String("USB Sentinel") };
             User user = new() { Version = 1, Size = 32, Data = mem.Bytes(RandomNumberGenerator.GetBytes(32)), Name = mem.String("Administrator"), Display = rp.Name };
             Blob alg = new() { Size = 1, Data = mem.ArrayOf<Algorithm>([new() { Version = 1, Type = type, Alg = -7 }]) };
-            Marshal.ThrowExceptionForHR(WebAuthNAuthenticatorMakeCredential(hwnd, rp, user, alg, client, options, out var ptr));
+            int status = WebAuthNAuthenticatorMakeCredential(hwnd, rp, user, alg, client, options, out var ptr);
             try
             {
+                Check(status);
                 var att = Marshal.PtrToStructure<Attestation>(ptr);
                 Require(platform ? att.Version >= 3 && (att.Transport == 0 || att.Transport == 16) : att.Version >= 3 && att.Transport == 1);
                 return new(Copy(att.Id.Data, att.Id.Size), Copy(att.Auth.Data, att.Auth.Size), []);
             }
-            finally { WebAuthNFreeCredentialAttestation(ptr); }
+            finally { if (ptr != 0) WebAuthNFreeCredentialAttestation(ptr); }
         }
-        options.A = 1;
-        Marshal.ThrowExceptionForHR(WebAuthNAuthenticatorGetAssertion(hwnd, Rp, client, options, out var a));
+        GetOptions get = new() { Version = 3, Timeout = 90000, Attachment = platform ? 1 : 2,
+            UserVerification = 1, List = list, CancellationId = pointer };
+        int resultCode = WebAuthNAuthenticatorGetAssertion(hwnd, Rp, client, get, out var a);
         try
         {
+            Check(resultCode);
             var result = Marshal.PtrToStructure<Assertion>(a);
             return new(Copy(result.Id.Data, result.Id.Size), Copy(result.Auth, result.Size), Copy(result.Sig.Data, result.Sig.Size));
         }
-        finally { WebAuthNFreeAssertion(a); }
+        finally { if (a != 0) WebAuthNFreeAssertion(a); }
     }
 }

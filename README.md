@@ -1,45 +1,40 @@
 # USB Sentinel · USB 哨兵
 
-Windows 11 x64 桌面工具。自动记录 USB 拓扑，用安全密钥或 Windows Hello 管理设备授权。默认只审计，不启用拦截。
+Windows 11 桌面端 USB 设备管理工具。查看每个端口连接了什么，登记可信设备，在陌生设备接入时收到中英文提示。采用 Windows 原生设备安装策略，无需安装自定义驱动。
 
-**0.3.0 预览版。** 免自定义驱动的安装限制仅供隔离机实验。已安装和伪装成相同实例的设备可能正常运行。黑色警告画面不能证明系统拒绝了设备，也不能替代 Windows 登录锁屏。
+[下载安装包](https://github.com/admin7730/USB-Sentinel/releases/download/v1.0.0/USB-Sentinel-1.0.0-Setup-x64.exe) · [下载便携版](https://github.com/admin7730/USB-Sentinel/releases/download/v1.0.0/USB-Sentinel-1.0.0-Portable-x64.zip) · [校验文件](https://github.com/admin7730/USB-Sentinel/releases/download/v1.0.0/SHA256SUMS.txt)
 
-[下载 Inno Setup 安装包和便携包](https://github.com/admin7730/USB-Sentinel/releases/tag/v0.3.0) · [安全边界及撤回](SECURITY.md) · [MIT](LICENSE)
+![设备概览，使用模拟设备数据](docs/overview.png)
 
-![深色设置页，演示设备数据](docs/settings.png)
+## 快速开始
 
-截图来自本机 WebView2 的模拟档案，设备名和端口均为演示数据。实际使用时，列表跟随 Windows 设备枚举结果更新。设置页预览最多三台设备，点击“查看全部”可打开完整列表。
+需要 Windows 11 22H2 或更高版本的 x64 专业版、企业版或教育版，以及 Microsoft Edge WebView2 运行时。安装包和便携版均自带 .NET 运行时。便携版请完整解压后运行 `Sentinel.App.exe`。
 
-## 使用
+1. 打开程序，核对自动扫描的设备。首次运行会建立本机基线，外设不会自动获得授权。
+2. 在「身份验证」设置 USB 安全密钥或 Windows Hello，设置三个密保问题，妥善保管恢复密码。密钥模式还需绑定 Windows Hello，供找回时验证。
+3. 在「USB 设备」中登记需要使用的外设。只有永久授权全部接口的设备才能加入整机安装例外。请单独登记需要重新接入的安全密钥。
+4. 拔出陌生外设，在首页点击「开启防护」。开启不要求应用内身份验证，Windows 可能需要当前账户的管理员确认。
+5. 防护开启时，关闭窗口会收进托盘。点击「关闭防护」，通过密钥或 Windows Hello 验证后撤回本次规则。验证取消或失败时，防护保持开启。升级或卸载前请关闭防护并退出程序。
 
-1. 在 Windows 11 22H2 或更新的 x64 电脑上安装，或解压便携包后运行 `Sentinel.App.exe`。两种版本均内含 .NET 10 运行时，另需 Microsoft Edge WebView2 Runtime。发行文件未签名，请核对 SHA256SUMS.txt。安装程序不会自动开启策略或要求重启。
-2. 首次进入会建立本机基线，外设不会自动成为可信设备。先核对所有外设与内置候选。选择“身份验证”，以当前账户的管理员身份继续。使用其他管理员账户会切换本机档案。
-3. 选择 USB 安全密钥或 Windows Hello。密钥模式先登记 Windows Hello 用于找回，再登记支持用户验证和 ES256 的 FIDO2 USB 密钥。Hello 模式由 Windows 显示验证窗口，操作系统可提供 PIN、指纹或人脸。应用不读取 Windows PIN。
-4. 设置三个不同的问题和答案。问题会显示在找回页面，答案请使用难以猜测的长短语。完成绑定后，程序生成一组随机恢复密码，只显示一次。选择“打印恢复卡”并在系统窗口明确选择可信打印机，也可以手抄离线保管。恢复密码不要与密保答案放在一起。
-5. 在“USB 设备”中确认物理设备、端口和接口，点击“登记”并完成验证。按次、限时或按接口授权用于审计，不能扩展为实验策略的永久整机例外。
-6. 在“设置”中调整深色模式、USB 根集线器、界面语言和窗口材质。最小化后双击托盘图标恢复窗口。退出应用会停止监测。
+## 陌生设备接入时
 
-## 找回
+![USB 哨兵提示页，模拟 Windows 拒绝弹出的情况](docs/warning.png)
 
-|原验证方式|需要提供的凭据|成功后|
-|---|---|---|
-|USB 安全密钥|已绑定的 Windows Hello ＋ 恢复密码|绑定替换密钥|
-|USB 安全密钥|已绑定的 Windows Hello ＋ 全部三道密保答案|绑定替换密钥|
-|Windows Hello|恢复密码 ＋ 全部三道密保答案|在系统窗口重新登记 Hello 凭据|
+提示页会标明设备是否可能仍在运行。拔出全部异常设备后，程序复查连接状态并自动收起提示。点击「管理防护」可进入设置和账户恢复，系统规则保持不变。
 
-找回只用于更换此应用的凭据，不能重设 Windows 账户密码或系统 PIN。系统 Hello 本身不可用时，需先通过 Windows 完成修复。找回成功后旧恢复密码失效，请保存新的恢复卡。此版本不使用邮箱验证，无需提供邮箱或 OAuth 凭据。旧版硬件密钥用户需用已登记密钥完成升级。旧版尚未绑定 Hello 的账户无法直接使用新版丢失密钥流程。
+**防护范围有限。** Windows 安装限制可能不影响已经安装的设备。对于新接入的未授权单盘 USB 大容量存储设备，程序尝试请求安全弹出。Windows 可以拒绝请求，弹出前可能已经发生读写。程序不会强制卸载磁盘，也不能保证阻止所有键盘、复合外设或 BadUSB。请先在可恢复的隔离机上验证。详见 [安全边界与恢复](SECURITY.md)。
 
-## 开发和验证
+## 从源码构建
 
-需要 Windows x64、.NET 10 SDK、Node.js 22、npm 和 Inno Setup 6。执行 `powershell.exe -NoProfile -File scripts\Build.ps1` 恢复依赖、检查 TypeScript、构建 UI、运行离线测试、发布自包含应用并制作安装包。编译器安装在其他路径时传入 `-Iscc`。普通构建不会运行安装程序或启用拦截。
+在 Windows x64 上准备 .NET 10 SDK、Node.js、npm、PowerShell 7 和 Inno Setup 6。使用干净的工作目录，在仓库根目录运行以下命令。
 
-- `src/Sentinel.Core` 负责设备识别、授权、验证、恢复及 Windows 策略事务。
-- `src/Sentinel.App` 提供 WPF、WebView2、恢复卡打印及多显示器警告画面。
-- `ui` 为 React 界面。保留 Liquid Glass 组件及其原始授权声明。
-- `tests` 使用模拟身份验证器和独立的随机临时注册表区域，不访问真实 USB 端口或系统设备限制。截图模式 `Sentinel.App.exe --render <空目录>` 使用独立模拟档案。
-- 本项目原创代码采用 MIT。第三方组件及随包运行时遵循各自的许可证，见 [界面依赖声明](ui/THIRD-PARTY.txt) 与发行包中的 Licenses 目录。
+```powershell
+pwsh -File .\scripts\Build.ps1
+```
 
-## 参与
+构建脚本执行前端类型检查、隔离测试和自包含发布，将安装程序、便携包及 SHA-256 校验文件写入 `out`。如需单独运行测试，执行 `dotnet run --project tests -c Release`。测试使用当前用户下的临时注册表项，不操作真实设备安装策略。
 
-请仅用脱敏后的信息报告问题。不要提交设备序列号、账户档案、打印件、恢复密码、密保答案或未脱敏的事件导出。
+## 许可
+
+本项目采用 [MIT 许可](LICENSE)。随附组件的许可见 [第三方声明](ui/THIRD-PARTY.txt) 和发行包中的 Licenses 文件夹。
 

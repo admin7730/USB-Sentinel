@@ -16,7 +16,7 @@ public static class Report
         {
             "JSON" => JsonSerializer.Serialize(rows, new JsonSerializerOptions { WriteIndented = true }),
             "CSV" => "Time,Kind,Level,Target,Detail\r\n" + string.Join("\r\n", rows.Select(e => string.Join(",", new[] { e.Time.ToString("O"), e.Kind, e.Level, e.Target, e.Detail }.Select(Field)))),
-            _ => "USB Sentinel  /  审计报告  ·  仅模拟，未拦截设备\r\n" + string.Join("\r\n", rows.Select(e => $"{e.Time.LocalDateTime:G}  [{e.Level}]  {e.Kind}  {Clean(e.Target)}  {Clean(e.Detail)}"))
+            _ => "USB Sentinel  /  设备与防护事件\r\n" + string.Join("\r\n", rows.Select(e => $"{e.Time.LocalDateTime:G}  [{e.Level}]  {e.Kind}  {Clean(e.Target)}  {Clean(e.Detail)}"))
         };
     }
 }

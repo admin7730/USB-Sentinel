@@ -1,73 +1,196 @@
 using Sentinel.NativeLab;
-using System.Diagnostics;
-using System.IO;
+using System.Security.Principal;
 using System.Windows;
 namespace Sentinel.App;
 
 public partial class MainWindow
 {
-    async Task Protect(Identity identity)
+    NativeUsbPolicy? livePlan;
+    bool Active => PolicySession.Active;
+    Notice? incident;
+    StorageGuard? guard;
+    CancellationTokenSource? guardStop;
+    readonly Queue<(StorageGuard Guard, Device Device, EjectResult Result)> results = new();
+    readonly Queue<(string Kind,string Detail,string Level)> alerts = new();
+    bool verifiedPolicy = true;
+
+    // Only the administrator copy started by the current click can consume this handoff.
+    static string Handoff(string action, Guid nonce) =>
+        @"Local\USB-Sentinel-" + action + "-" + WindowsIdentity.GetCurrent().User!.Value + "-" + nonce.ToString("N");
+    static string? AcceptHandoff(string[] args)
     {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621)) throw new InvalidOperationException("需要 Windows 11 22H2 或更高版本。");
-        using var edition = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-        using var driver = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\USBSentinelPortGate");
-        if (driver != null || edition?.GetValue("EditionID") is not ("Professional" or "Enterprise" or "Education"))
-            throw new InvalidOperationException("需要未部署 PortGate 的专业版、企业版或教育版隔离机。");
-        var state = vault!.State;
-        var original = await Task.Run(Inventory.Scan);
-        var plan = NativeUsbPolicy.Prepare(state, original, DateTimeOffset.UtcNow);
-        if (MessageBox.Show(this, "仅限有独立输入和可还原快照的隔离机。全机限制 USB 新设备安装约 5 分钟，已安装设备可能仍可用。强制结束进程可能残留策略至完整重启。\n\n已核实内置设备与例外，并确认在隔离机开展测试？",
-            "USB 哨兵 · 临时设备策略", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-            throw new OperationCanceledException();
-        using var stop = new CancellationTokenSource();
-        session = stop;
+        if (args is not [var flag, var id] || !Guid.TryParseExact(id, "N", out var nonce)) return null;
+        var action = flag switch { "--continue-enable" => "Protect", "--continue-disable" => "Unprotect", _ => null };
+        if (action == null) return null;
+        if (!EventWaitHandle.TryOpenExisting(Handoff(action, nonce), out var signal)) return null;
+        using (signal)
+        {
+            if (!signal.WaitOne(0)) return null;
+            if (!EventWaitHandle.TryOpenExisting(Handoff(action, nonce)+"-Ack", out var ack)) return null;
+            using (ack) ack.Set();
+            return action;
+        }
+    }
+
+    async Task Elevate(string action, bool recovery)
+    {
+        busy = true;
+        timer.Stop();
+        await scanLock.WaitAsync();
         try
         {
-            await PolicySession.Run(plan, () =>
+            var nonce = Guid.NewGuid();
+            bool handoff = action is "Protect" or "Unprotect";
+            using var signal = new EventWaitHandle(handoff, EventResetMode.AutoReset, Handoff(action, nonce));
+            using var ack = new EventWaitHandle(false, EventResetMode.ManualReset, Handoff(action, nonce)+"-Ack");
+            var arguments = action switch
             {
-                identity.Verify();
-                manager!.Log("Authorized"); Save();
-                stop.Token.ThrowIfCancellationRequested();
-                return NativeUsbPolicy.Prepare(state, Inventory.Scan(), DateTimeOffset.UtcNow);
-            }, async intact =>
+                "Protect" => "--continue-enable " + nonce.ToString("N"),
+                "Unprotect" => "--continue-disable " + nonce.ToString("N"),
+                _ => recovery ? "--recovery" : "--keys"
+            };
+            vault?.Dispose(); vault = null; manager = null;
+            var info = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, arguments)
+                { UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory };
+            using var child = await Task.Run(() => System.Diagnostics.Process.Start(info));
+            if (child != null)
             {
-                var watch = Stopwatch.StartNew();
-                var duration = TimeSpan.FromMinutes(5);
-                manager!.Log("PolicyWritten"); Save();
-                Post(new { type = "active", active = true });
-                string previous = "";
-                while (watch.Elapsed < duration && !stop.IsCancellationRequested)
+                if (handoff)
                 {
-                    if (!intact()) throw new IOException("设备安装策略已变化，请检查隔离机。");
-                    var left = duration - watch.Elapsed;
-                    if (left <= TimeSpan.Zero) break;
-                    var scan = Task.Run(Inventory.Scan);
-                    Device[] snapshot;
-                    try { snapshot = await scan.WaitAsync(left, stop.Token); }
-                    catch (TimeoutException) { break; }
-                    catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
-                    var violation = ConnectionCheck.Assess(plan, snapshot);
-                    var signature = string.Join(",", violation.Ids) + "/" + violation.Started;
-                    if (signature != previous)
-                    {
-                        response.Apply(violation, () => stop.Cancel());
-                        manager.Log(violation.Ids.Length == 0 ? "PortClear" :
-                            violation.Started ? "CoverageGap" : "UnexpectedUsb", violation.Ids.Length.ToString(), "Warning");
-                        Save();
-                        previous = signature;
-                    }
-                    try { await Task.Delay(650, stop.Token); }
-                    catch (OperationCanceledException) { break; }
+                    // Keep the signal alive until the new instance acknowledges receipt.
+                    await Task.Run(() => ack.WaitOne(TimeSpan.FromSeconds(8)));
                 }
-            });
-            manager!.Log("PolicyRemoved");
+                relaunching = true;
+                Close();
+            }
+        }
+        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
+        {
+            Post(new { type = "result", status = "Cancelled" });
         }
         finally
         {
-            session = null;
-            response.Clear();
-            Post(new { type = "active", active = false });
+            scanLock.Release();
+            if (!closing)
+            {
+                busy = false;
+                timer.Start();
+                Post(new { type = "done" });
+                await Scan();
+            }
         }
+    }
+
+    async Task Protect()
+    {
+        var state = vault!.State;
+        var plan = await Task.Run(() =>
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621))
+                throw new InvalidOperationException("需要 Windows 11 22H2 或更高版本。");
+            using var edition = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            using var driver = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\USBSentinelPortGate");
+            if (driver != null || edition?.GetValue("EditionID") is not ("Professional" or "Enterprise" or "Education"))
+                throw new InvalidOperationException("需要未安装 PortGate 的 Windows 专业版、企业版或教育版。");
+            NativeUsbPolicy Read() => NativeUsbPolicy.Prepare(state, Inventory.Scan(), DateTimeOffset.UtcNow);
+            var expected = Read();
+            PolicySession.Enable(expected, Read, receipt =>
+            {
+                state.PolicyReceipt = receipt;
+                Save();
+            });
+            return expected;
+        });
+        livePlan = plan;
+        StartGuard(plan);
+        state.Mode = Mode.On;
+        verifiedPolicy = true;
+        manager!.Log("PolicyWritten");
+        Post(new { type = "active", active = true });
+    }
+
+    async Task Unprotect(Identity identity, CancellationToken token)
+    {
+        await PolicySession.Disable(identity, token);
+        livePlan = null;
+        vault!.State.PolicyReceipt = null;
+        vault.State.Mode = Mode.Off;
+        ClearGuard();
+        verifiedPolicy = true;
+        manager!.Log("PolicyRemoved");
+        Post(new { type = "active", active = false });
+    }
+
+    void StartGuard(NativeUsbPolicy plan, Device[]? alreadyPresent = null)
+    {
+        ClearGuard();
+        guard = new StorageGuard(plan);
+        if (alreadyPresent != null) guard.RememberPresent(alreadyPresent);
+        guardStop = new CancellationTokenSource();
+        timer.Interval = TimeSpan.FromMilliseconds(900);
+    }
+
+    void ClearGuard()
+    {
+        guardStop?.Cancel();
+        guardStop?.Dispose();
+        guardStop = null;
+        guard = null;
+        results.Clear();
+        alerts.Clear();
+        incident = null;
+        response.Clear();
+        timer.Interval = TimeSpan.FromSeconds(2);
+    }
+
+    async Task SafeRemove(StorageGuard owner, NativeUsbPolicy plan, Device device, CancellationToken token)
+    {
+        EjectResult outcome;
+        try { outcome = await Task.Run(() => Inventory.RequestSafeRemoval(plan,device,token),token); }
+        catch { outcome = EjectResult.Failed; }
+        if (guard == owner && !token.IsCancellationRequested)
+        {
+            results.Enqueue((owner,device,outcome));
+            QueueScan();
+        }
+    }
+
+    async Task MonitorDevices(Device[] devices, bool saveEvents = true)
+    {
+        if (guard is not { } owner || livePlan is not { } plan || guardStop == null || !Active ||
+            capture || sessionEnding || closing) return;
+        var token = guardStop.Token;
+        if (!verifiedPolicy)
+        {
+            response.Clear();
+            return;
+        }
+        while (results.TryDequeue(out var result))
+        {
+            if (result.Guard == owner && owner.Complete(result.Device,result.Result))
+                alerts.Enqueue(("Eject" + result.Result,result.Device.Fingerprint[..12],
+                    result.Result == EjectResult.Accepted ? "Info" : "Warning"));
+        }
+        var update = await Task.Run(() => owner.Observe(devices, PolicySession.Intact(), Inventory.Connected));
+        if (token.IsCancellationRequested || owner != guard || closing || !Active) return;
+        if (!PolicySession.Intact()) { response.Clear(); return; }
+
+        foreach (var d in update.Requests)
+        {
+            alerts.Enqueue(("EjectRequested",d.Fingerprint[..12],"Warning"));
+            _ = SafeRemove(owner,plan,d,token);
+        }
+        var notice = update.Notice;
+        response.Apply(notice);
+        if (notice != incident && (notice.Devices != 0 || incident != null))
+        {
+            if (notice.Devices == 0) alerts.Enqueue(("PortClear","","Info"));
+            else if (incident?.Devices != notice.Devices || incident.Started != notice.Started)
+                alerts.Enqueue((notice.Started ? "CoverageGap" : "UnexpectedUsb",notice.Devices.ToString(),"Warning"));
+        }
+        incident = notice;
+        if (saveEvents && manager != null)
+            while (alerts.TryDequeue(out var entry)) manager.Log(entry.Kind,entry.Detail,entry.Level);
     }
 }
 

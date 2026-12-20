@@ -41,11 +41,11 @@ try {
         }
     }
     if(Get-ChildItem -LiteralPath $publish -Recurse -File | Where-Object {$_.Name -match '\.(sys|inf|db|pdb)$|Google\.Apis|NativeLab|PortGate'}) {throw 'Unexpected release file'}
-    $zip="$PWD\out\USB-Sentinel-0.3.0-Portable-x64.zip"
+    $zip="$PWD\out\USB-Sentinel-1.0.0-Portable-x64.zip"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($publish,$zip)
     & $Iscc /Q 'installer\USB-Sentinel.iss'
     Confirm-BuildStep 'ISCC'
-    Get-FileHash $zip,"$PWD\out\USB-Sentinel-0.3.0-Setup-x64.exe" | ForEach-Object { $_.Hash+'  '+(Split-Path $_.Path -Leaf) } | Set-Content out/SHA256SUMS.txt -Encoding ASCII
+    Get-FileHash $zip,"$PWD\out\USB-Sentinel-1.0.0-Setup-x64.exe" | ForEach-Object { $_.Hash+'  '+(Split-Path $_.Path -Leaf) } | Set-Content out/SHA256SUMS.txt -Encoding ASCII
 }finally{Pop-Location}
 

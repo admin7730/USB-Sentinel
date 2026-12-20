@@ -78,6 +78,8 @@ export type GlassActionButtonProps = {
   children: ReactNode
   /** Runs on press. Return a promise to stay pending until it settles. */
   onAction: () => unknown
+  /** Attach to work already started before navigation or a Windows elevation handoff. */
+  resumeAction?: Promise<void>
   /** Called when `onAction` throws or rejects; the button returns to idle. */
   onActionError?: (error: unknown) => void
   /** Label while `onAction` runs. Default: the idle label. */
@@ -181,6 +183,7 @@ const Check = () => (
 export function GlassActionButton({
   children,
   onAction,
+  resumeAction,
   onActionError,
   pendingLabel,
   successLabel,
@@ -245,15 +248,15 @@ export function GlassActionButton({
     setFailed(false)
   }, [resetKey])
 
-  const run = (host: HTMLButtonElement) => {
-    if (state !== 'idle' || disabled) return
+  const run = (host: HTMLButtonElement | null, resumed?: Promise<void>) => {
+    if (state !== 'idle' || (disabled && !resumed)) return
     const id = ++runId.current
     const current = () => alive.current && id === runId.current
     setTouched(true)
     setFailed(false)
     setState('pending')
     // (An action that throws at once fails as one whose promise rejects does.)
-    const work = new Promise<unknown>((done) => done(onAction()))
+    const work = resumed ?? new Promise<unknown>((done) => done(onAction()))
     const land = () => {
       if (!current()) return
       setState('success')
@@ -267,7 +270,7 @@ export function GlassActionButton({
       onActionError?.(error)
     }
     const turn = sweep === true ? {} : sweep || null
-    if (!turn) return void work.then(land, fail)
+    if (!turn || !host) return void work.then(land, fail)
     // The page turns on the success: it lands inside the sweep's change, with the caller's own,
     // so that it is behind the band and not ahead of it. The updates are flushed there and then:
     // the new page has to be there when the change returns.
@@ -288,6 +291,11 @@ export function GlassActionButton({
     if (sweepPage({ ...from, colors: turn.colors, tune: turn.tune, work, change })) work.catch(fail)
     else work.then(change, fail)
   }
+
+  // Resuming only attaches the visual state. Never dispatch the command twice.
+  useEffect(() => {
+    if (resumeAction) run(null, resumeAction)
+  }, [resumeAction])
 
   const swap = touched ? { 'data-glass-in': '' } : {}
   // Plain text changes letter by letter: each letter is its own element, in a queue.

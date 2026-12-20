@@ -15,8 +15,9 @@ internal static class Organization
     [DllImport("MDMRegistration.dll")]
     static extern int IsDeviceRegisteredWithManagement(out int enrolled, int size, nint upn);
 
+    // A standalone PC can return S_FALSE (1) with a null join record.
     internal static bool Standalone(int joinResult, int status, int aadResult, bool workAccount, int mdmResult, int enrolled)
-        => joinResult == 0 && status is 1 or 2 && aadResult == 0 && !workAccount && mdmResult == 0 && enrolled == 0;
+        => joinResult == 0 && status is 1 or 2 && aadResult is 0 or 1 && !workAccount && mdmResult == 0 && enrolled == 0;
 
     internal static void Check()
     {
@@ -26,7 +27,7 @@ internal static class Organization
         if (info != 0) NetFreeAadJoinInformation(info);
         int mdm = IsDeviceRegisteredWithManagement(out var enrolled, 0, 0);
         if (!Standalone(domain, status, aad, info != 0, mdm, enrolled))
-            throw new InvalidOperationException("存在域、工作账户、设备管理或管理状态未知，拒绝实验。");
+            throw new InvalidOperationException("此电脑受组织管理或管理状态未知，无法更改设备策略。");
     }
 }
 

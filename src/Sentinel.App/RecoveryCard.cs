@@ -11,7 +11,7 @@ internal static class RecoveryCard
         var window = new Window { Title = "USB 哨兵 · 恢复密码", WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = owner, Content = panel, Width = 570, SizeToContent = SizeToContent.Height,
             Background = new SolidColorBrush(Color.FromRgb(25,25,28)), Foreground = Brushes.White,
-            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false };
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = true, ShowActivated = true };
         string text = password[..23] + "\n" + password[24..];
         StackPanel Card(bool print)
         {
@@ -44,6 +44,7 @@ internal static class RecoveryCard
         var confirm = new Button { Content = "我已保存，关闭后无法再次查看", Padding = new Thickness(12) };
         confirm.Click += (_, _) => window.DialogResult = true;
         panel.Children.Add(confirm);
+        window.ContentRendered += (_, _) => { window.Activate(); confirm.Focus(); };
         window.ShowDialog();
     }
 }

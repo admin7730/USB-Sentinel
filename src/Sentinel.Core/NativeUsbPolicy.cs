@@ -27,8 +27,8 @@ public sealed record NativeUsbPolicy(string[] Instances, string[] DeniedIds, str
 
     public static NativeUsbPolicy Prepare(State state, Device[] live, DateTimeOffset now)
     {
-        Require(state.Mode == Mode.Audit && !state.ScanPending,
-            "请先完成恢复流程并回到审计模式。");
+        Require(state.Mode == Mode.Off && !state.ScanPending,
+            "请等待当前防护操作完成。");
         Require(state.Enrolled, "请完成身份验证及恢复设置。");
         var baseline = state.Baseline ?? throw new InvalidOperationException("没有基线。");
         Require(baseline.All(d => d.Origin != Origin.Unresolved) && live.All(d => d.Origin != Origin.Unresolved),
@@ -41,8 +41,17 @@ public sealed record NativeUsbPolicy(string[] Instances, string[] DeniedIds, str
         Require(Protected(live).SequenceEqual(Protected(baseline)), "内置设备或控制器与基线不一致。");
 
         HashSet<string> allow = new(Id);
-        var fido = 0;
-        foreach (var d in live)
+        // Only an explicit permanent whole-device grant can allow a key to
+        // reconnect. Never infer trust from a usage page, VID or key enrollment.
+        var exceptions = state.Rules.Where(g => g is { Scope: "all", Once: false, Until: null }
+            && g.Created <= now && (StorageGuard.PlainStorage(g.Snapshot) ||
+                state.Keys.Count != 0 && g.Snapshot.Children.Any(FidoCollection))).ToArray();
+        var offline = exceptions
+            .Where(g => !live.Any(d => Id.Equals(d.Root.Id, g.Snapshot.Root.Id)))
+            .Select(g => g.Snapshot).ToArray();
+        var devices = live.Concat(offline).ToArray();
+        Require(offline.All(d => d.Origin == Origin.ExternalCandidate), "请核对离线设备的授权。");
+        foreach (var d in devices)
         {
             var n = d.Root;
             Require(Device.Identify(n, d.Children, d.Usb) == d, "设备快照不一致。");
@@ -61,11 +70,14 @@ public sealed record NativeUsbPolicy(string[] Instances, string[] DeniedIds, str
                     "请拔掉未授权设备。临时授权和部分接口授权不能扩大为整机许可。");
                 if (d.Children.Any(FidoCollection))
                 {
-                    Require(d.Usb.Interfaces.Length == 1 && d.Usb.Interfaces[0].EndsWith(" 030000", StringComparison.Ordinal) &&
-                        d.Children.Count(c => c.Id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase)) == 1 &&
-                        !d.Children.Any(c => c.Id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase)),
-                        "安全密钥还包含其他接口，拒绝为其创建整机例外。");
-                    ++fido;
+                    // A composite key may have smart-card and vendor HID functions.
+                    // Check every granted interface and its parent. Never admit storage or boot input.
+                    Require(d.Usb.Interfaces.All(i => i.EndsWith(" 030000", StringComparison.Ordinal) ||
+                            i.EndsWith(" 0B0000", StringComparison.Ordinal)) &&
+                        d.Children.Count(FidoCollection) == 1 &&
+                        d.Children.Count(c => c.Id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase)) <=
+                            d.Usb.Interfaces.Count(i => i.EndsWith(" 030000", StringComparison.Ordinal)),
+                        "请核对安全密钥的接口和授权。");
                 }
             }
             Require(allow.Add(n.Id), "重复设备实例。");
@@ -74,10 +86,9 @@ public sealed record NativeUsbPolicy(string[] Instances, string[] DeniedIds, str
                     c.Id.StartsWith(n.Id[..21] + "&MI_", StringComparison.OrdinalIgnoreCase) && allow.Add(c.Id),
                     "复合接口归属不明确。");
         }
-        Require(state.Keys.Count == 0 ? fido == 0 : fido == 1, "使用密钥时须接入一枚已授权的单功能 FIDO 密钥。Hello 模式下请拔出外接安全密钥。");
-        Require(allow.Count <= 512, "实例数量超过测试范围。");
+        Require(allow.Count <= 512, "设备数量超出支持范围。");
         return new(allow.Order(Id).ToArray(), [@"USB\COMPOSITE", .. Classes.Select(c => @"USB\Class_" + c)],
-            live.Select(d => d.Fingerprint).Order(StringComparer.Ordinal).ToArray());
+            devices.Select(d => d.Fingerprint).Order(StringComparer.Ordinal).ToArray());
     }
 }
 

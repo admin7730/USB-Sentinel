@@ -1,5 +1,6 @@
 using Microsoft.Web.WebView2.Core;
 using System.IO;
+using Sentinel.NativeLab;
 using System.Text;
 using System.Text.Json;
 using System.Runtime.InteropServices;
@@ -18,31 +19,64 @@ public partial class MainWindow
             {
                 if (vault == null)
                 {
-                    vault = new Vault(folder);
+                    vault = await Task.Run(() => new Vault(folder));
                     vault.State.Rules.RemoveAll(g => g.Once);
                     manager = new Manager(vault.State);
                     manager.Log("Started");
                 }
-                manager!.Scan(await Task.Run(Inventory.Scan));
-                if (manager.Events.Count > 0 || manager.CatalogDirty) Save();
+                var devices = await Task.Run(Inventory.Scan);
+                if (closing) return;
+                if (!Active && PolicySession.HasResidualPolicy())
+                {
+                    livePlan = PolicySession.Resume(vault.State, vault.Recent, devices);
+                    if (livePlan != null)
+                    {
+                        StartGuard(livePlan, devices);
+                        manager!.Log("PolicyResumed");
+                    }
+                }
+                verifiedPolicy = Active ? livePlan != null && PolicySession.Intact() : !PolicySession.HasResidualPolicy();
+                vault.State.Mode = Active && verifiedPolicy ? Mode.On : Mode.Off;
+                manager!.Scan(devices);
+                await MonitorDevices(devices);
+                if (closing) return;
+                if (manager.Events.Count > 0 || manager.CatalogDirty) await Task.Run(Save);
                 view = manager.Snapshot(vault.Recent.ToArray());
             }
             Post(new
             {
                 type = "view",
                 view,
-                installed = false, active = session != null,
+                installed = false, active = Active, verifiedPolicy,
                 admin,
                 defender,
                 openKeys, openRecovery,
                 eligible = view.Findings.Where(f => Policy.Eligible(f.Device)).Select(f => f.Device.Fingerprint)
             });
+            if (!capture)
+            {
+                var status = !verifiedPolicy ? "待核实" : Active ? "防护开" : "防护关";
+                Title = "USB 哨兵   ·   " + status;
+                if (tray != null) tray.Text = Title;
+            }
             openKeys = openRecovery = false;
         }
-        catch (Exception ex) { view = null; Post(new { type = "error", reason = ex.GetType().Name, installed = false, admin }); }
+        catch (Exception)
+        {
+            Post(new { type = view == null ? "error" : "stale", active = Active, admin });
+        }
         finally { scanLock.Release(); }
     }
+    string lastPreviewAction = "";
     bool relaunching;
+    CancellationTokenSource? signing;
+    void Stage(string stage) => Post(new { type = "verification", stage });
+    void CancelVerification()
+    {
+        if (signing == null || signing.IsCancellationRequested) return;
+        Stage("cancel");
+        _ = signing.CancelAsync();
+    }
     void Save()
     {
         try { vault!.Save(manager!.Events); manager.CatalogDirty = false; }
@@ -57,45 +91,51 @@ public partial class MainWindow
             var obj = doc.RootElement;
             string Get(string key) => obj.TryGetProperty(key, out var v) ? v.GetString() ?? "" : "";
             string op = Get("op");
-            if (op == "Ready")
+            if (op == "CancelVerification" && !capture) { CancelVerification(); return; }
+            if (op == "Ready" && !ready)
             {
-                ready = true; await Scan(); if (!capture) timer.Start(); return;
+                ready = true;
+                await Scan();
+                if (!capture) timer.Start();
+                if (continuation == null || view == null || capture) return;
+                op = continuation;
+                continuation = null;
+                if (!verifiedPolicy || (op == "Unprotect") != Active) return;
+                Post(new { type = op == "Protect" ? "enabling" : "disabling" });
             }
-            if (op == "Stop" && session != null) { session.Cancel(); return; }
             if (op == "Refresh" && !busy) { await Scan(); return; }
             if (op == "Theme") { Theme(Get("value") == "light", Get("extra") == "acrylic"); return; }
-            if (capture || busy || !ready) return;
+            if (capture) { lastPreviewAction = op; return; }
+            if (busy || !ready) return;
             if (op == "Exit") { Close(); return; }
-            if (op == "AdminKeys" && !admin)
+            if (Active && op is ("Grant" or "Remove" or "Enroll"))
             {
-                // Only the explicit management button can request an elevated copy.
-                // Never forward credentials, device identifiers or arbitrary command lines.
-                busy = true; timer.Stop();
-                await scanLock.WaitAsync();
-                try
-                {
-                    vault?.Dispose(); vault = null; manager = null;
-                    using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                        Environment.ProcessPath!, Get("page") == "5" ? "--recovery" : "--keys")
-                    { UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory });
-                    if (child != null) { relaunching = true; Close(); return; }
-                }
-                catch (System.ComponentModel.Win32Exception) { Post(new { type = "result", status = "Cancelled" }); }
-                finally { scanLock.Release(); if (!closing) { busy = false; timer.Start(); } }
-                if (!closing) await Scan();
+                Post(new { type = "result", status = "请先关闭防护再修改设置。" });
+                return;
+            }
+            if ((op is "Protect" or "Unprotect") && (!verifiedPolicy || (op == "Unprotect") != Active))
+            {
+                Post(new { type = "result", status = "防护状态已变化，请重新核对。" });
+                await Scan();
+                return;
+            }
+            if (!admin && (op == "AdminKeys" || (op is "Protect" or "Unprotect") && view?.Enrolled == true))
+            {
+                await Elevate(op, Get("page") == "5");
                 return;
             }
             busy = true;
             await System.Windows.Threading.Dispatcher.Yield();
-            await scanLock.WaitAsync(); scanLock.Release();
             try
             {
+                if (!await scanLock.WaitAsync(TimeSpan.FromSeconds(8))) throw new IOException("设备扫描还没有完成，请稍后再试。");
+                scanLock.Release();
                 string value = Get("value"), extra = Get("extra"), note = Get("note");
                 if (op == "Check")
                 {
                     var check = await Readiness.Check(); Post(new { type = "readiness", check }); return;
                 }
-                if (view == null) throw new InvalidOperationException();
+                if (view == null || vault == null) throw new InvalidOperationException("档案加载中，请稍后再试。");
                 if (op == "Export")
                 {
                     if (value is not ("CSV" or "JSON" or "TXT")) return;
@@ -110,45 +150,84 @@ public partial class MainWindow
                     return;
                 }
                 if (!admin) { Post(new { type = "result", status = "Admin" }); return; }
-                if (op is not ("Enroll" or "Recover" or "Grant" or "Remove" or "Audit" or "Off" or "Protect")) return;
+                if (op is not ("Enroll" or "Recover" or "Grant" or "Remove" or "Protect" or "Unprotect")) return;
                 var state = vault!.State;
-                var identity = new Identity(state, new WindowsAuthenticator(Handle));
+                using var source = new CancellationTokenSource();
+                if (op != "Protect") signing = source;
+                string stage = "prepare";
+                var token = source.Token;
+                void ReportStep(string step)
+                {
+                    stage = step;
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (signing == source && !source.IsCancellationRequested) Stage(step);
+                    }));
+                }
+                Identity IdentityForAction() => new(state, new WindowsAuthenticator(Handle, token, ReportStep), token);
+                if (op != "Protect") Stage(stage);
                 string[] List(string key) => obj.TryGetProperty(key,out var element) ?
                     element.EnumerateArray().Select(x=>x.GetString() ?? "").ToArray() : [];
+                var identity = op == "Protect" ? null : IdentityForAction();
                 string? code = null;
                 try
                 {
                     switch (op)
                     {
                         case "Enroll":
-                            code = identity.Enroll(value == "key", List("questions"), List("answers"));
+                            var questions = List("questions");
+                            var answers = List("answers");
+                            code = await IdentityWork.Run(() => identity!.Enroll(value == "key", questions, answers), token);
                             break;
                         case "Recover":
-                            code = identity.Recover(value, extra, List("answers"), DateTimeOffset.UtcNow);
+                            var responseAnswers = List("answers");
+                            code = await IdentityWork.Run(() => identity!.Recover(value, extra, responseAnswers, DateTimeOffset.UtcNow), token);
                             break;
                         case "Protect":
-                            await Protect(identity);
+                            await Protect();
+                            break;
+                        case "Unprotect":
+                            await Unprotect(identity!, token);
                             break;
                         default:
-                            identity.Verify();
+                            await IdentityWork.Verify(identity!, token);
                             manager!.Scan(await Task.Run(Inventory.Scan));
+                            token.ThrowIfCancellationRequested();
                             manager.Change(op, value, extra, note);
                             break;
                     }
+                    signing = null;
+                    if (op != "Protect") Stage("save");
                     if (code != null) manager!.Log(op);
-                    Save();
+                    await Task.Run(Save);
                 }
-                catch
+                catch (Exception failure)
                 {
-                    if (manager != null) { manager.Log("VerificationOrActionFailed", op, "Warning"); Save(); }
+                    signing = null;
+                    if (manager != null)
+                    {
+                        manager.Log("VerificationOrActionFailed", $"{op}/{stage}/{failure.HResult:X8}", "Warning");
+                        await Task.Run(Save);
+                    }
                     throw;
                 }
-                if (code != null) RecoveryCard.Show(this, code);
+                if (code != null)
+                {
+                    Stage("card");
+                    Show();
+                    if (WindowState == System.Windows.WindowState.Minimized) WindowState = System.Windows.WindowState.Normal;
+                    Activate();
+                    RecoveryCard.Show(this, code);
+                }
+                await Scan();
                 Post(new { type = "result", status = "OK", op });
-                if (!closeAfterRestore) await Scan();
             }
-            finally { busy = false; Post(new { type = "done" }); if (closeAfterRestore) Close(); }
+            finally { signing = null; busy = false; Post(new { type = "done" }); }
         }
-        catch (Exception ex) { Post(new { type = "result", status = ex is COMException ? "Cancelled" : ex is InvalidOperationException or IOException ? ex.Message : ex.GetType().Name }); }
+        catch (Exception ex) { Post(new { type = "result", status = ex is OperationCanceledException || ex.HResult == unchecked((int)0x800704C7) ? "Cancelled" :
+            ex is COMException ? "Windows 验证未通过，请重试。" :
+            ex is System.ComponentModel.Win32Exception ? "Windows 未允许更改设备策略。" :
+            ex is InvalidOperationException ? ex.Message : ex is IOException ? "无法确认更改，请检查设备策略和本地档案。" :
+            ex is UnauthorizedAccessException or TimeoutException or ArgumentException ? ex.GetType().Name : "操作未完成，请重试。" }); }
     }
 }

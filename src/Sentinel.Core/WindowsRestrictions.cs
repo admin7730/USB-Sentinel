@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace Sentinel.NativeLab;
 
-// This adapter is compiled only into the independent lab executable. No service, GPO
+// The test build uses a unique HKCU fixture. No service, GPO
 // file edits, device disable calls, GP refresh, re-enumeration or driver deployment.
 internal sealed class WindowsRestrictions : IRestrictions
 {
@@ -65,6 +65,17 @@ internal sealed class WindowsRestrictions : IRestrictions
         Check(error);
         return RegistryKey.FromHandle(key, RegistryView.Registry64);
     }
+    internal static Guid? ReadLeaseId()
+    {
+        using var root = ReadKey("", null);
+        return Guid.TryParseExact(root?.GetValue("SentinelNativeLease") as string, "N", out var id)
+            && id != Guid.Empty ? id : null;
+    }
+    internal static bool HasMarker()
+    {
+        using var root = ReadKey("", null);
+        return root?.GetValue("SentinelNativeLease") != null;
+    }
     public bool Absent()
     {
         using var root = ReadKey("", null);
@@ -105,7 +116,7 @@ internal sealed class WindowsRestrictions : IRestrictions
     });
     public void RemoveIfExact(PolicyImage plan) => Transaction(tx =>
     {
-        if (!Matches(plan, tx)) throw new IOException("策略已被外部修改，停止自动删除。请核对隔离机。");
+        if (!Matches(plan, tx)) throw new IOException("策略已被外部修改，停止自动删除。请核对设备安装策略。");
         foreach (var name in PolicyImage.Children.Append(""))
             Check(RegDeleteKeyTransactedW(Machine, Full(name), View64, 0, tx, 0));
     });

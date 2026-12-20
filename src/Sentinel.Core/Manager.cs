@@ -1,7 +1,10 @@
 namespace Sentinel;
 public sealed class State
 {
-    public Mode Mode { get; set; } = Mode.Audit;
+    // Live policy ownership is process-local. Ignore legacy modes in saved profiles.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Mode Mode { get; set; } = Mode.Off;
+    public NativeLab.PolicyReceipt? PolicyReceipt { get; set; }
     public Device[]? Baseline { get; set; }
     public Dictionary<string, DeviceRecord> Catalog { get; set; } = [];
     public List<Key> Keys { get; set; } = [];
@@ -59,7 +62,7 @@ public sealed class Manager(State state)
     static void Require(bool ok) { if (!ok) throw new UnauthorizedAccessException(); }
     public void Change(string op, string value, string extra, string note)
     {
-        Require(state.Enrolled);
+        Require(state.Enrolled && state.Mode == Mode.Off);
         switch (op)
         {
             case "Grant":
@@ -71,7 +74,6 @@ public sealed class Manager(State state)
                 state.Rules.RemoveAll(g => g.Snapshot.Root.Id == d.Root.Id);
                 state.Rules.Add(new(d, spec[0], note, Now, spec[1] == "hour" ? Now.AddHours(1) : null, spec[1] == "once")); break;
             case "Remove": Require(state.Rules.RemoveAll(x => x.Snapshot.Fingerprint == value) == 1); break;
-            case "Off": case "Audit": state.Mode = op == "Off" ? Mode.Off : Mode.Audit; break;
 
             default: throw new UnauthorizedAccessException();
         }

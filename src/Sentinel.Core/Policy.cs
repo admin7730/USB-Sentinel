@@ -1,6 +1,6 @@
 namespace Sentinel;
 
-public enum Mode { Audit, Off, On, Lockdown, Recovery, Degraded }
+public enum Mode { Off = 1, On = 2 }
 public record Grant(Device Snapshot, string Scope, string Note, DateTimeOffset Created, DateTimeOffset? Until, bool Once)
 {
     public bool Live(DateTimeOffset now) => Until == null || Until > now;
