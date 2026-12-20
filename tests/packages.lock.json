@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows7.0": {
+      "System.Formats.Cbor": {
+        "type": "Direct",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "vJ67m0kqEDWG59y8K1wYYLkcXXGfaoAILB2nG5KK4DgGspZXvlmwDtQcxRq4RCzaG1ad2wK9Q8nvhMtrYLMF9A=="
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+.sdk/
+.packages/
+bin/
+obj/
+data/
+out/
+*.user
+*.db*
+.vs/
+*.log
+ui/node_modules/
+
+ui/dist/
+*.pfx
+*.p12
+.env*
+

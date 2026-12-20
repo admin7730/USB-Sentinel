@@ -1,0 +1,25 @@
+{
+  "name": "sentinel-ui",
+  "version": "1.0.0",
+  "description": "USB Sentinel offline desktop interface",
+  "scripts": {
+    "test": "tsc --noEmit",
+    "build": "node build.mjs && tailwindcss -i src/style.css -o dist/app.css --minify"
+  },
+  "keywords": [],
+  "author": "",
+  "dependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@ui-sdk/core": "^0.1.0-beta.13",
+    "@ui-sdk/react": "^0.1.0-beta.13",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2"
+  },
+  "private": "true"
+}

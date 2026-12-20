@@ -1,0 +1,31 @@
+<Window x:Class="Sentinel.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+ Title="USB 哨兵   ·   USB Sentinel" Width="1180" Height="840" MinWidth="900" MinHeight="650"
+ WindowStartupLocation="CenterScreen" Background="#090A0C">
+ <WindowChrome.WindowChrome>
+  <WindowChrome CaptionHeight="36" ResizeBorderThickness="6" CornerRadius="10" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
+ </WindowChrome.WindowChrome>
+ <Window.Resources>
+  <Style x:Key="Traffic" TargetType="Button">
+   <Setter Property="Width" Value="14"/><Setter Property="Height" Value="14"/><Setter Property="Margin" Value="0,0,9,0"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Grid Background="Transparent">
+     <Ellipse Fill="{TemplateBinding Background}" Stroke="#30FFFFFF"/>
+     <ContentPresenter x:Name="glyph" Visibility="Hidden" VerticalAlignment="Center" HorizontalAlignment="Center" TextElement.Foreground="#9B000000" TextElement.FontSize="10" TextElement.FontWeight="Bold"/>
+    </Grid>
+    <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="glyph" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition/></Grid.RowDefinitions>
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="26,5,0,0" WindowChrome.IsHitTestVisibleInChrome="True">
+   <Button Style="{StaticResource Traffic}" Background="#FF5F57" Content="×" ToolTip="关闭" AutomationProperties.Name="关闭" Click="CloseWindow"/>
+   <Button Style="{StaticResource Traffic}" Background="#FEBC2E" Content="−" ToolTip="最小化至托盘" AutomationProperties.Name="最小化" Click="HideWindow"/>
+   <Button Style="{StaticResource Traffic}" Background="#28C840" Content="+" ToolTip="最大化或还原" AutomationProperties.Name="最大化或还原" Click="ZoomWindow"/>
+  </StackPanel>
+  <TextBlock Grid.Row="1" Name="Fallback" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Text="USB 哨兵  ·  正在扫描设备…"/>
+  <wv:WebView2 Grid.Row="1" Name="Browser" AllowExternalDrop="False"/>
+ </Grid>
+</Window>
